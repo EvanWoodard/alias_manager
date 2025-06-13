@@ -151,9 +151,9 @@ func (a *aliasServer) checkAliases() {
 			cmd = strings.Replace(cmd, "\n", "", -1)
 			cmd = strings.Replace(cmd, "\\\"", "\"", -1)
 			cmd = strings.Replace(cmd, "'", "", -1)
-			cmdList := strings.Split(cmd, "=")
+			bfr, aftr, _ := strings.Cut(cmd, "=")
 
-			a.aliases[cmdList[0]] = cmdList[1]
+			a.aliases[bfr] = aftr
 		}
 	}
 
