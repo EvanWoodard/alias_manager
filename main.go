@@ -75,4 +75,12 @@ func setupRC() {
 	} else {
 		fmt.Println(".zshrc file already contains alias import, skipping...")
 	}
+	if !strings.Contains(string(contents), server.ImportReload) {
+		fmt.Println(".zshrc file does not contain alias reload, adding now...")
+		_, err = file.WriteString(server.ImportReload)
+		if err != nil {
+			fmt.Println(err)
+		}
+		fmt.Println("Terminals that are already open need \"source ~/.zshrc\" once to pick up alias changes")
+	}
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// newTestServer uses a throwaway folder and never signals running shells.
+// newTestServer uses a throwaway folder.
 func newTestServer(t *testing.T, content string) (*aliasServer, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -16,7 +16,7 @@ func newTestServer(t *testing.T, content string) (*aliasServer, string) {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
-	a := &aliasServer{path: dir, file: "zsh_alias", reloadShells: func() {}}
+	a := &aliasServer{path: dir, file: "zsh_alias"}
 	a.checkAliases()
 	return a, path
 }
