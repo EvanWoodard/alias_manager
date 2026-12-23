@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,10 +130,18 @@ func (a *aliasServer) cancelInput() {
 }
 
 func (a *aliasServer) createAlias(name, fn string) {
+	name, err := normalizeName(name)
+	if err != nil {
+		a.log(fmt.Sprintf("Could not create the alias: %v", err))
+		return
+	}
 	a.log(fmt.Sprintf("Creating your alias, sit tight! Alias: %s:%s", name, fn))
 
-	a.aliases[name] = fn
-	a.writeAliases()
+	entries, err := a.readEntries()
+	if err != nil {
+		return
+	}
+	a.writeEntries(setAlias(entries, name, fn))
 }
 
 func (a *aliasServer) listAliases() {
@@ -147,72 +153,64 @@ func (a *aliasServer) listAliases() {
 }
 
 func (a *aliasServer) removeAlias(alias string) {
-	delete(a.aliases, alias)
-	a.writeAliases()
+	name, err := normalizeName(alias)
+	if err != nil {
+		a.log(fmt.Sprintf("Could not remove the alias: %v", err))
+		return
+	}
+
+	entries, err := a.readEntries()
+	if err != nil {
+		return
+	}
+	entries, found := deleteAlias(entries, name)
+	if !found {
+		a.log(fmt.Sprintf("Could not find an alias named %s", name))
+		return
+	}
+	a.writeEntries(entries)
 }
 
 func (a *aliasServer) checkAliases() {
-	file, err := os.Open(filepath.Join(a.path, a.file))
+	entries, err := a.readEntries()
 	if err != nil {
-		a.log("Could not find the alias list file. Restart the alias server to re-initialize it")
 		return
 	}
-	defer file.Close()
+	a.setAliases(entries)
+}
 
-	// Start reading from the file with a reader.
-	reader := bufio.NewReader(file)
-
-	var line string
-	for {
-		line, err = reader.ReadString('\n')
-		if err != nil {
-			break
+func (a *aliasServer) setAliases(entries []entry) {
+	a.aliases = make(map[string]string)
+	for _, e := range entries {
+		if e.name != "" {
+			a.aliases[e.name] = e.value
 		}
-
-		if len(line) < 5 {
-			continue
-		}
-
-		if line[:5] == "alias" {
-			cmd := line[6:]
-			cmd = strings.Replace(cmd, "\n", "", -1)
-			cmd = strings.Replace(cmd, "\\\"", "\"", -1)
-			cmd = strings.Replace(cmd, "'", "", -1)
-			bfr, aftr, _ := strings.Cut(cmd, "=")
-
-			a.aliases[bfr] = aftr
-		}
-	}
-
-	if err != io.EOF {
-		a.log(fmt.Sprintf("Failed!: %v\n", err))
 	}
 }
 
-func (a *aliasServer) writeAliases() {
-	aliasStr := ""
-	for cmd, fn := range a.aliases {
-		aliasStr += fmt.Sprintf("alias %s='%s'\n", cmd, fn)
-	}
-
-	file, err := os.OpenFile(filepath.Join(a.path, a.file), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+// readEntries reads the alias file fresh each time, so that edits made by hand
+// since the last read are kept.
+func (a *aliasServer) readEntries() ([]entry, error) {
+	content, err := os.ReadFile(filepath.Join(a.path, a.file))
 	if err != nil {
 		if os.IsNotExist(err) {
 			a.log("Could not find the alias list file. Restart the alias server to re-initialize it")
+		} else {
+			a.log(fmt.Sprintf("Could not read the alias list file: %v", err))
 		}
-		return
+		return nil, err
 	}
+	return parseAliasFile(string(content)), nil
+}
 
-	// This will clear the contents of the file by setting the filesize to 0
-	if err := file.Truncate(0); err != nil {
-		log.Printf("Failed to truncate: %v", err)
-	}
-
+func (a *aliasServer) writeEntries(entries []entry) {
 	a.log("Writing aliases to file")
-	_, err = file.WriteString(aliasStr)
+	err := os.WriteFile(filepath.Join(a.path, a.file), []byte(formatAliasFile(entries)), 0644)
 	if err != nil {
 		a.log(err.Error())
+		return
 	}
+	a.setAliases(entries)
 }
 
 // setupReloadScript writes the script that open shells use to pick up saved

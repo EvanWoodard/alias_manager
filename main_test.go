@@ -35,12 +35,12 @@ func envWithHome(home string, extra ...string) []string {
 	return append(append(os.Environ(), "HOME="+home, "ZDOTDIR="+home, "TERM=xterm"), extra...)
 }
 
-// The save goes through "remove", which rewrites the file from a single prompt.
+// save removes a starter alias, which rewrites the file after a single prompt.
 func save(t *testing.T, home string, extraEnv ...string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "remove")
 	cmd.Env = envWithHome(home, append(extraEnv, "AM_TEST_RUN_MAIN=1")...)
-	cmd.Stdin = strings.NewReader("no-such-alias\n")
+	cmd.Stdin = strings.NewReader("gp\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("save failed: %v\n%s", err, out)
 	}
@@ -145,7 +145,7 @@ func TestOpenShellDropsRemovedAlias(t *testing.T) {
 	save(t, home)
 
 	aliases := "alias amgone='print gone'\nalias amstay='print stay'\nalias amredef='print old'\n" +
-		"alias -g AMGLOB='x'\nalias -s amsuf='print'\n"
+		"alias -g AMGLOB='x'\nalias -s amsuf='print'\nalias -- -amdash='x'\nalias 'am?quoted'='x'\n"
 	if err := os.WriteFile(filepath.Join(home, ".zsh", "am", zshAlias), []byte(aliases), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ zpty -d shell
 			t.Errorf("open shell lost %s", want)
 		}
 	}
-	for _, gone := range []string{"amgone", "AMGLOB", "amsuf"} {
+	for _, gone := range []string{"amgone", "AMGLOB", "amsuf", "amdash", "am?quoted"} {
 		if strings.Contains(left, gone) {
 			t.Errorf("open shell kept %s", gone)
 		}

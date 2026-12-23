@@ -2,7 +2,7 @@ package server
 
 const (
 	ImportAlias    = "\n# This imports the aliases from alias manager\nif [ -f ~/.zsh/am/zsh_alias ]; then\n\tsource ~/.zsh/am/zsh_alias\nelse\n\tprint \"404: ~/.zsh/am/zsh_alias not found.\"\nfi\ntrap 'source ~/.zsh/am/zsh_alias' USR1\n"
-	DefaultAliases = "# These are some default aliases, feel free to remove them\nalias ga=git add --all\nalias gc=git commit -m\nalias gp=git push\n\n# Here begins your custom aliases\n"
+	DefaultAliases = "# These are some default aliases, feel free to remove them\nalias ga='git add --all'\nalias gc='git commit -m'\nalias gp='git push'\n\n# Here begins your custom aliases\n"
 )
 
 const reloadFile = "reload.zsh"
@@ -42,8 +42,8 @@ _am_forget_removed() {
 	local -a match mbegin mend
 	local -A current
 	for line in "${(@f)1}"; do
-		[[ "$line" == (#b)alias[[:space:]]##((-[gs])[[:space:]]##|)([^[:space:]=]##)=* ]] || continue
-		flag="$match[2]" name="${(Q)match[3]}"
+		[[ "$line" == (#b)alias[[:space:]]##((-[gs])[[:space:]]##|)(--[[:space:]]##|)([^[:space:]=]##)=* ]] || continue
+		flag="$match[2]" name="${(Q)match[4]}"
 		_am_alias_value "$flag" "$name"
 		current[$flag:$name]="$value"
 	done

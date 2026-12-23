@@ -2,6 +2,9 @@ package server
 
 import (
 	"bufio"
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,15 +31,23 @@ func TestCommandsChangeNothingWhenInputEnds(t *testing.T) {
 		{"new", "foo\n"},
 		{"remove", ""},
 	} {
-		// path is a missing folder, so a write would not reach a real alias file.
-		a := &aliasServer{
-			input:   bufio.NewReader(strings.NewReader(tc.input)),
-			aliases: map[string]string{"foo": "echo FOO"},
-			path:    t.TempDir() + "/missing",
+		const before = "alias foo='echo FOO'\n"
+		file := filepath.Join(t.TempDir(), "zsh_alias")
+		if err := os.WriteFile(file, []byte(before), 0644); err != nil {
+			t.Fatal(err)
 		}
-		a.RunCmd(nil, tc.cmd)
-		if len(a.aliases) != 1 || a.aliases["foo"] != "echo FOO" {
-			t.Errorf("%s with input %q changed the aliases to %v", tc.cmd, tc.input, a.aliases)
+		a := &aliasServer{
+			input: bufio.NewReader(strings.NewReader(tc.input)),
+			path:  filepath.Dir(file),
+			file:  filepath.Base(file),
+		}
+		a.RunCmd(context.Background(), tc.cmd)
+		after, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != before {
+			t.Errorf("%s with input %q changed the alias file to:\n%s", tc.cmd, tc.input, after)
 		}
 	}
 }
