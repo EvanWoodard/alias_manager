@@ -43,6 +43,16 @@ func zshAlias(t *testing.T, path, name string) string {
 	return string(out)
 }
 
+// runZshAlias returns what the alias prints when it is used as a command.
+func runZshAlias(t *testing.T, path, name string) string {
+	t.Helper()
+	out, err := exec.Command("zsh", "-f", "-c", `setopt aliases; source "$1"; eval "$2"`, "zsh", path, name).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", name, err, out)
+	}
+	return string(out)
+}
+
 func requireZsh(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("zsh"); err != nil {
@@ -175,6 +185,16 @@ func TestSavingRepairsLinesFromEarlierVersions(t *testing.T) {
 	a.createAlias("x", "true")
 	want := "alias ga='git add --all'\nalias t='echo '\\''hi'\\'' it'\\''s'\nf() { true; }\nalias x='true'\n"
 	if got := readFile(t, path); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// This looks like what an earlier version wrote for a value with quotes in it.
+func TestSavingKeepsQuotesInsideMultiLineAliases(t *testing.T) {
+	const start = "alias first='awk '\"'\"'\n{ print $1 }\n'\"'\"''\n"
+	a, path := newTestServer(t, start)
+	a.createAlias("x", "true")
+	if got, want := readFile(t, path), start+"alias x='true'\n"; got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
