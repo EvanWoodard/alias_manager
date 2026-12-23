@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -329,7 +330,7 @@ print -r -- "$out"
 			if err != nil {
 				t.Fatalf("driver failed: %v\n%s", err, out)
 			}
-			if !strings.Contains(string(out), " icanon") {
+			if !slices.Contains(strings.Fields(string(out)), "icanon") {
 				t.Errorf("the terminal was not put back in order:\n%s", out)
 			}
 			list, err := tool(home, "search", "zz").Output()
