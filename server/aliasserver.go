@@ -19,7 +19,7 @@ type CliServer interface {
 }
 
 type aliasServer struct {
-	inputSrc io.Reader
+	input *bufio.Reader
 	aliases map[string]string
 	path string
 	file string
@@ -38,7 +38,7 @@ func (a *aliasServer) Setup() {
 	a.aliases = make(map[string]string)
 	a.setupAliasFile()
 	a.checkAliases()
-	a.inputSrc = os.Stdin
+	a.input = bufio.NewReader(os.Stdin)
 }
 
 func (a *aliasServer) Shutdown(ctx context.Context) {
@@ -57,7 +57,13 @@ func (a *aliasServer) Run(ctx context.Context) {
 			return
 		default:
 			a.promptUser("->")
-			cmd := a.readLine()
+			cmd, ok := a.readLine()
+			if !ok {
+				// End of input (Ctrl+D): finish the prompt line, then leave like "exit" does
+				a.writeToUser("")
+				a.RunCmd(ctx, "exit")
+				return
+			}
 
 			a.RunCmd(ctx, cmd)
 		}
@@ -68,16 +74,28 @@ func (a *aliasServer) RunCmd(ctx context.Context, cmd string) {
 	switch cmd {
 		case "new", "create", "n":
 			a.promptUser("New alias name:")
-			name := a.readLine()
+			name, ok := a.readLine()
+			if !ok {
+				a.cancelInput()
+				return
+			}
 			a.promptUser("Alias function:")
-			fn := a.readLine()
+			fn, ok := a.readLine()
+			if !ok {
+				a.cancelInput()
+				return
+			}
 
 			a.createAlias(name, fn)
 		case "list", "l":
 			a.listAliases()
 		case "remove", "r":
 			a.promptUser("Alias to remove:")
-			alias := a.readLine()
+			alias, ok := a.readLine()
+			if !ok {
+				a.cancelInput()
+				return
+			}
 			a.removeAlias(alias)
 		case "exit", "close", "q":
 			a.log("Bye")
@@ -96,12 +114,21 @@ func (a *aliasServer) RunCmd(ctx context.Context, cmd string) {
 	}
 }
 
-func (a *aliasServer) readLine() string {
-	r := bufio.NewReader(a.inputSrc)
-	text, _ := r.ReadString('\n')
+// readLine returns the next line of input. ok is false once there is nothing left
+// to read. A last line without a newline still counts as a line.
+func (a *aliasServer) readLine() (line string, ok bool) {
+	text, err := a.input.ReadString('\n')
+	if err != nil && text == "" {
+		return "", false
+	}
 
-	text = strings.Replace(text, "\n", "", -1)
-	return text
+	return strings.TrimSuffix(text, "\n"), true
+}
+
+// cancelInput is for when input ends partway through a command's questions.
+func (a *aliasServer) cancelInput() {
+	a.writeToUser("")
+	a.log("No input, nothing changed")
 }
 
 func (a *aliasServer) createAlias(name, fn string) {
