@@ -43,6 +43,16 @@ func zshAlias(t *testing.T, path, name string) string {
 	return string(out)
 }
 
+// runZshAlias returns what the alias prints when it is used as a command.
+func runZshAlias(t *testing.T, path, name string) string {
+	t.Helper()
+	out, err := exec.Command("zsh", "-f", "-c", `setopt aliases; source "$1"; eval "$2"`, "zsh", path, name).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", name, err, out)
+	}
+	return string(out)
+}
+
 func requireZsh(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("zsh"); err != nil {

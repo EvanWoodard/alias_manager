@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -267,4 +268,38 @@ func deleteAlias(entries []entry, name string) ([]entry, bool) {
 		}
 	}
 	return kept, len(kept) < len(entries)
+}
+
+// findAlias returns the command of the last definition of name, which is the one
+// the shell uses.
+func findAlias(entries []entry, name string) (value string, ok bool) {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].name == name {
+			return entries[i].value, true
+		}
+	}
+	return "", false
+}
+
+// renameAlias gives the alias a new name where it stands, replacing any alias
+// that already has the new name.
+func renameAlias(entries []entry, name, newName string) ([]entry, bool) {
+	entries, _ = deleteAlias(entries, newName)
+	var kept []entry
+	found := false
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.name == name {
+			// Earlier definitions had no effect, and would come back if they stayed.
+			if found {
+				continue
+			}
+			found = true
+			e.name = newName
+			e.text = formatAlias(newName, e.value) + e.comment
+		}
+		kept = append(kept, e)
+	}
+	slices.Reverse(kept)
+	return kept, found
 }
