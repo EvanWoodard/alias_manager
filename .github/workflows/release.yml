@@ -1,0 +1,52 @@
+# Builds the Mac downloads and publishes them as a new release. To start it, open
+# the Actions tab on GitHub, choose Release, and give the new version a number.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as v1.0.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Check the version
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version must look like v1.0.0"
+            exit 1
+          fi
+      - run: go test -timeout 2m ./...
+      # The names end in what "uname -m" prints on each kind of Mac.
+      - name: Build
+        run: |
+          mkdir dist
+          for arch in arm64:arm64 amd64:x86_64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH="${arch%:*}" \
+              go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o build/alias_manager .
+            # Owned by root, because "sudo tar" keeps the owner when it unpacks.
+            COPYFILE_DISABLE=1 tar -czf "dist/alias_manager_Darwin_${arch#*:}.tar.gz" \
+              --uid 0 --gid 0 -C build alias_manager
+          done
+          (cd dist && shasum -a 256 *.tar.gz > checksums.txt)
+      - name: Try the download for this Mac
+        run: |
+          tar -xzf "dist/alias_manager_Darwin_$(uname -m).tar.gz" -C "$RUNNER_TEMP"
+          [ "$("$RUNNER_TEMP/alias_manager" version)" = "alias_manager $VERSION" ]
+      - name: Publish
+        run: gh release create "$VERSION" dist/* --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
