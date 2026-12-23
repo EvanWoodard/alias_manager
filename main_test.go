@@ -136,3 +136,67 @@ func TestSetupUpgradesExistingRCOnce(t *testing.T) {
 		t.Fatalf("got .zshrc:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Removing an alias must take it out of a shell that is already open, and leave
+// alone everything the alias file did not define.
+func TestOpenShellDropsRemovedAlias(t *testing.T) {
+	zsh := requireZsh(t)
+	home := t.TempDir()
+	save(t, home)
+
+	aliases := "alias amgone='print gone'\nalias amstay='print stay'\nalias amredef='print old'\n" +
+		"alias -g AMGLOB='x'\nalias -s amsuf='print'\n"
+	if err := os.WriteFile(filepath.Join(home, ".zsh", "am", zshAlias), []byte(aliases), 0644); err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(home, zshrc)
+	contents, err := os.ReadFile(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A strict option that people set must not break the hook.
+	contents = append([]byte("alias ammine='print mine'\nsetopt no_unset\n"), contents...)
+	if err := os.WriteFile(rc, contents, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	driver := `
+zmodload zsh/zpty || exit 77
+zpty shell "$1 -i"
+zpty -w shell 'PS1=; alias amredef="print new"; print rea""dy'
+zpty -r -m shell out '*ready*' || exit 2
+sleep 0.5
+print 'amgone' | AM_TEST_RUN_MAIN=1 "$2" remove >/dev/null || exit 4
+print "alias amstay='print stay'" > $HOME/.zsh/am/zsh_alias
+zpty -w shell 'print "le""ft"; alias; alias -s; print do""ne'
+zpty -r -m shell out '*done*' || exit 3
+print -r -- "$out"
+zpty -d shell
+`
+	cmd := exec.Command(zsh, "-f", "-c", driver, "driver", zsh, os.Args[0])
+	cmd.Env = envWithHome(home)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
+		t.Skip("zsh was built without zpty")
+	}
+	if err != nil {
+		t.Fatalf("driver failed: %v\n%s", err, out)
+	}
+	_, left, found := strings.Cut(string(out), "left")
+	if !found {
+		t.Fatalf("no answer from the open shell:\n%s", out)
+	}
+	for _, want := range []string{"amstay='print stay'", "ammine='print mine'", "amredef='print new'"} {
+		if !strings.Contains(left, want) {
+			t.Errorf("open shell lost %s", want)
+		}
+	}
+	for _, gone := range []string{"amgone", "AMGLOB", "amsuf"} {
+		if strings.Contains(left, gone) {
+			t.Errorf("open shell kept %s", gone)
+		}
+	}
+	if t.Failed() {
+		t.Logf("open shell has:\n%s", left)
+	}
+}
