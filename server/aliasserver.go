@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -37,6 +36,7 @@ func New(path, aliasFile string) CliServer {
 func (a *aliasServer) Setup() {
 	a.aliases = make(map[string]string)
 	a.setupAliasFile()
+	a.setupReloadScript()
 	a.checkAliases()
 	a.inputSrc = os.Stdin
 }
@@ -186,37 +186,14 @@ func (a *aliasServer) writeAliases() {
 	if err != nil {
 		a.log(err.Error())
 	}
-
-	a.updateAllRunningShells()
 }
 
-func (a *aliasServer) updateAllRunningShells() {
-	a.log("Getting terminal instances")
-	grep := exec.Command("grep", "/bin/zsh \\| -zsh")
-	ps := exec.Command("ps", "ax")
-
-	psPipe, _ := ps.StdoutPipe()
-
-	defer psPipe.Close()
-	grep.Stdin = psPipe
-	ps.Start()
-
-	res, _ := grep.Output()
-
-	lines := strings.Split(strings.TrimSpace(string(res)), "\n")
-	var pids []string
-	for _, line := range lines {
-		if strings.Contains(line, "grep") {
-			continue
-		}
-		line = strings.TrimSpace(line)
-		lineArr := strings.Split(line, " ")
-		pids = append(pids, lineArr[0])
-	}
-
-	for _, pid := range pids {
-		usrCmd := exec.Command("kill", "-USR1", pid)
-		usrCmd.Start()
+// setupReloadScript writes the script that open shells use to pick up saved
+// aliases. It is rewritten on every start so that shells get the current version.
+func (a *aliasServer) setupReloadScript() {
+	err := os.WriteFile(filepath.Join(a.path, reloadFile), []byte(ReloadScript), 0644)
+	if err != nil {
+		a.log(fmt.Sprintf("Could not write the reload script, open shells will not pick up changes: %v", err))
 	}
 }
 
