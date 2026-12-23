@@ -20,7 +20,7 @@ On a Mac, download the latest version:
 ```sh
 sudo mkdir -p /usr/local/bin
 curl -fsSL "https://github.com/EvanWoodard/alias_manager/releases/latest/download/alias_manager_Darwin_$(uname -m).tar.gz" |
-  sudo tar -xz -C /usr/local/bin
+  sudo tar -xzf - -C /usr/local/bin
 ```
 
 On Linux, install it with [Go](https://go.dev/dl/), which also works on a Mac:
@@ -43,7 +43,7 @@ Without a command, `alias_manager` opens a prompt where you can type these one a
 | `remove gs` | `r` | Removes one or more aliases |
 | `list` | `l` | Shows all aliases |
 | `search git` | `s` | Shows the aliases that contain some text |
-| `undo` | `u` | Takes back the last change. A second `undo` brings it back |
+| `undo` | `u` | Takes back the last change. A second `undo` brings it back. It asks first if you also edited the file by hand |
 | `suggest` | | Finds long commands you type often, and offers short names for them |
 | `setup bash` | | Loads your aliases in another shell too (`zsh` or `bash`) |
 | `version` | | Shows which version this is |
@@ -53,13 +53,15 @@ It asks for a name or command that you leave out.
 
 **Replacing and hiding.** It asks before it replaces an alias, or creates one that hides a command, such as `ls`. To skip the question, put `--force` in front of the name: `new --force ls "eza -l"`.
 
-**Suggestions.** `suggest` reads your shell history on your computer, only when you run it, and sends nothing anywhere. It leaves out commands that look like they contain a password or a key.
+**Suggestions.** `suggest` reads your shell history on your computer, only when you run it, and sends nothing anywhere. It tries to leave out commands with a password or key in them, but it cannot recognise them all, so look before you accept.
 
 **zsh extras.** Put `-g` in front of the name for a global alias, or `-s` for a suffix alias: `new -g G "| grep"`. Bash does not have these, so it skips them.
 
 ## Your alias file
 
 Aliases are kept in `~/.zsh/am/zsh_alias`, which both shells read. You can edit it by hand and add comments or functions, and they stay when the tool saves. If you use bash too, keep in mind that it has to understand what you add.
+
+If an alias contains a variable that your shell fills in when it starts, such as `alias ll="ls $LS_OPTS"`, change it in the file rather than with `edit`.
 
 In zsh, an open terminal picks up changes when you press Enter. In bash, it does so at the next prompt.
 

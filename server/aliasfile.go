@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -93,7 +94,9 @@ func parseEntry(lines []string) (entry, int) {
 // versions wrote by putting quotes around the command without escaping it.
 func parseBadlyQuoted(line string) (entry, bool) {
 	name, value, ok := strings.Cut(strings.TrimPrefix(line, "alias "), "='")
-	if !ok || !strings.HasSuffix(value, "'") || strings.Contains(value, `\'`) {
+	// The two ways to write a quote inside quotes are signs of a proper line, whose
+	// value goes on below.
+	if !ok || !strings.HasSuffix(value, "'") || strings.Contains(value, `\'`) || strings.Contains(value, `'"'`) {
 		return entry{}, false
 	}
 	name, err := normalizeName(name)
@@ -201,6 +204,8 @@ func splitWords(s string) (words []string, comment string, err error) {
 	return words, "", nil
 }
 
+var errInvalidName = errors.New("an alias name cannot be empty or contain spaces or =")
+
 // normalizeName checks an alias name typed by the user, which may start with
 // -g or -s to define a global or suffix alias.
 func normalizeName(name string) (string, error) {
@@ -211,12 +216,17 @@ func normalizeName(name string) (string, error) {
 		fields = fields[1:]
 	}
 	if len(fields) != 1 || strings.Contains(fields[0], "=") {
-		return "", errors.New("an alias name cannot be empty or contain spaces or =")
+		return "", errInvalidName
 	}
 	return prefix + fields[0], nil
 }
 
 func formatAlias(name, value string) string {
+	return formatAliasStart(name) + quote(value)
+}
+
+// formatAliasStart returns an alias command up to and including the =.
+func formatAliasStart(name string) string {
 	cmd := "alias "
 	if strings.HasPrefix(name, "-g ") || strings.HasPrefix(name, "-s ") {
 		cmd += name[:3]
@@ -228,7 +238,7 @@ func formatAlias(name, value string) string {
 	if strings.ContainsAny(name, "'\"\\`$;&|<>()*?[]{}#~^!") {
 		name = quote(name)
 	}
-	return cmd + name + "=" + quote(value)
+	return cmd + name + "="
 }
 
 // quote makes s a single literal word in zsh. A single quote cannot appear
@@ -243,6 +253,10 @@ func setAlias(entries []entry, name, value string) []entry {
 	for i := len(entries) - 1; i >= 0; i-- {
 		if entries[i].name == name {
 			e := entries[i]
+			// Writing it again could lose variables outside single quotes.
+			if e.value == value {
+				return entries
+			}
 			e.value = value
 			e.text = formatAlias(name, value) + e.comment
 			entries[i] = e
@@ -270,21 +284,35 @@ func deleteAlias(entries []entry, name string) ([]entry, bool) {
 	return kept, len(kept) < len(entries)
 }
 
-// findAlias returns the command of the last definition of name, which is the one
-// the shell uses.
-func findAlias(entries []entry, name string) (value string, ok bool) {
+// findAlias returns the last definition of name, which is the one the shell uses.
+func findAlias(entries []entry, name string) (e entry, ok bool) {
 	for i := len(entries) - 1; i >= 0; i-- {
 		if entries[i].name == name {
-			return entries[i].value, true
+			return entries[i], true
 		}
 	}
-	return "", false
+	return entry{}, false
+}
+
+// findTaken returns the alias that has to make way for one called name, which can
+// be of another kind.
+func findTaken(entries []entry, name string) (e entry, ok bool) {
+	if e, ok := findAlias(entries, name); ok {
+		return e, true
+	}
+	if other := sameTable(name); other != "" {
+		return findAlias(entries, other)
+	}
+	return entry{}, false
 }
 
 // renameAlias gives the alias a new name where it stands, replacing any alias
 // that already has the new name.
 func renameAlias(entries []entry, name, newName string) ([]entry, bool) {
 	entries, _ = deleteAlias(entries, newName)
+	if other := sameTable(newName); other != name {
+		entries, _ = deleteAlias(entries, other)
+	}
 	var kept []entry
 	found := false
 	for i := len(entries) - 1; i >= 0; i-- {
@@ -295,11 +323,81 @@ func renameAlias(entries []entry, name, newName string) ([]entry, bool) {
 				continue
 			}
 			found = true
+			e.text = renamedText(e, newName)
 			e.name = newName
-			e.text = formatAlias(newName, e.value) + e.comment
 		}
 		kept = append(kept, e)
 	}
 	slices.Reverse(kept)
 	return kept, found
+}
+
+// renamedText returns the text of an alias with only the name changed, because
+// the value can hold variables that have to stay outside single quotes.
+func renamedText(e entry, newName string) string {
+	start, value, _ := strings.Cut(e.text, "=")
+	if _, _, err := splitWords(start); err != nil {
+		// One pair of quotes goes around both, as in alias 'x=true'.
+		return formatAlias(newName, e.value) + e.comment
+	}
+	return formatAliasStart(newName) + value
+}
+
+// isFilledIn reports whether the shell fills in part of the alias when it loads
+// it, such as a variable in double quotes.
+func isFilledIn(e entry) bool {
+	quoted := false // in double quotes
+	for i := 0; i < len(e.text); i++ {
+		switch c := e.text[i]; {
+		case c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case c == '\'' && !quoted:
+			end := strings.IndexByte(e.text[i+1:], '\'')
+			if end < 0 {
+				return false
+			}
+			i += end + 1
+		case c == '#' && !quoted && i > 0 && (e.text[i-1] == ' ' || e.text[i-1] == '\t'):
+			return false
+		case c == '$' || c == '`':
+			return true
+		}
+	}
+	return false
+}
+
+// sameTable returns the other name that zsh keeps in the same place: a regular
+// and a global alias cannot have the same name. It is empty for suffix aliases.
+func sameTable(name string) string {
+	switch aliasKind(name) {
+	case "-s ":
+		return ""
+	case "-g ":
+		return strings.TrimPrefix(name, "-g ")
+	}
+	return "-g " + name
+}
+
+// functionStart matches the first line of a function.
+var functionStart = regexp.MustCompile(`^\s*(?:function\s+([^\s(){}]+)|([^\s(){}=$'"]+)\s*\(\))`)
+
+// functionNames returns the names of the functions in the file.
+func functionNames(entries []entry) map[string]bool {
+	names := make(map[string]bool)
+	for _, e := range entries {
+		if m := functionStart.FindStringSubmatch(e.text); e.name == "" && m != nil {
+			names[m[1]+m[2]] = true
+		}
+	}
+	return names
+}
+
+// aliasKind returns the "-g " or "-s " in front of a global or suffix alias name.
+func aliasKind(name string) string {
+	if strings.HasPrefix(name, "-g ") || strings.HasPrefix(name, "-s ") {
+		return name[:3]
+	}
+	return ""
 }

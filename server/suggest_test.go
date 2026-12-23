@@ -41,15 +41,24 @@ func TestSuggestAliases(t *testing.T) {
 		{"commands with an alias already", repeat(20, "git push origin"), map[string]string{"gpo": "git push origin"}, nil},
 		{"names that are taken", repeat(20, "git status"), nil, []string{"gst=git status"}},
 		{"names of other aliases", repeat(20, "git status"), map[string]string{"gst": "x"}, []string{"gsta=git status"}},
+		{"names that are shell words", repeat(20, "ffmpeg -i in.mov"), nil, []string{"fii=ffmpeg -i in.mov"}},
+		{"names spelled out from the front", []string{"ffmpeg -i a", "ffmpeg -i b", "ffmpeg -i c", "ffmpeg -i d", "ffmpeg -i e"}, nil, []string{"ffi=ffmpeg -i"}},
 		{"whole pipelines, not cut at the pipe", repeat(9, "ps aux | sort -k 3"), nil, []string{"pask=ps aux | sort -k 3"}},
 		{"paths by their last part", repeat(9, "cd ~/projects/website/"), nil, []string{"cw=cd ~/projects/website/"}},
 		{"rare or short commands", slices.Concat(repeat(2, "docker compose up -d"), repeat(50, "ls -la")), nil, nil},
-		{"secrets", repeat(9, "curl -u me:hunter2 example.com", "deploy --token abc", "mysql -phunter2 db", "git clone https://me:x@example.com/r"), nil, nil},
-		{"commands that delete", repeat(9, "rm -rf node_modules", "sudo rm -rf build"), nil, nil},
+		{"names typed before", repeat(20, "git status", "gst"), nil, []string{"gsta=git status"}},
+		{"names of functions", repeat(20, "git log --oneline"), nil, []string{"glon=git log --oneline"}},
+		{"commands with a longer alias", repeat(40, "docker compose up"), map[string]string{"dcup": "docker compose up"}, nil},
+		{"secrets", repeat(9, "curl -u me:hunter2 example.com", "deploy --token abc", "mysql -phunter2 db", "git clone https://me:x@example.com/r",
+			"docker login -u evan -p hunter2", "export GH_PAT=ghp_abc", "export OPENAI_KEY=abc", "redis-cli -a hunter2 ping", `curl -H "X-Auth-Key: abc"`,
+			"heroku config:set STRIPE=sk_live_abc", "deploy to 4f9a8b7c6d5e4f3a2b1c0d9e"), nil, nil},
+		{"commands that destroy", repeat(9, "rm -rf node_modules", "sudo rm -rf build", "cd /tmp/x && rm -rf *", "ls old | xargs rm -f",
+			"terraform destroy -auto-approve", "kubectl delete pod web-1", "git reset --hard", "git clean -fdx"), nil, nil},
+		{"substitutions, not cut inside", []string{`echo "$(date "+%F %T") one" >> log`, `echo "$(date "+%F %T") two" >> log`, `echo "$(date "+%F %T") three" >> log`, `echo "$(date "+%F %T") four" >> log`}, nil, nil},
 		{"things that are not one command", repeat(9, "for f in *; do echo $f; done", "FOO=bar make all", "echo 'unclosed text", "echo one\necho two"), nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := names(suggestAliases(tc.history, tc.aliases))
+			got := names(suggestAliases(tc.history, tc.aliases, map[string]bool{"glo": true}))
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("got  %q\nwant %q", got, tc.want)
 			}
@@ -89,6 +98,29 @@ func TestSuggestCommand(t *testing.T) {
 		if got := readFile(t, path); got != tc.want {
 			t.Errorf("answer %q: got:\n%s\nwant:\n%s", tc.answer, got, tc.want)
 		}
+	}
+}
+
+func TestSuggestHandlesVeryLongCommands(t *testing.T) {
+	emptyPath(t)
+	line := "tar czf photos.tgz" + strings.Repeat(" photos/IMG_000000.jpg", 20000)
+	// Looking at every beginning of this would take gigabytes.
+	if got := names(suggestAliases(repeat(2, line), nil, nil)); len(got) > 0 {
+		t.Errorf("got %d suggestions", len(got))
+	}
+}
+
+func TestParseBashHistory(t *testing.T) {
+	const text = "cat > x <<END\nserver here\nEND\ngit commit -m \"one\ntwo\"\nls\necho it's\nls\n"
+	want := []string{"cat > x <<END\nserver here\nEND", "git commit -m \"one\ntwo\"", "ls", "echo it's", "ls", ""}
+	if got := parseBashHistory(text); !slices.Equal(got, want) {
+		t.Errorf("without times: got %q, want %q", got, want)
+	}
+
+	const timed = "#1700000000\ncat > x <<END\nserver here\nEND\n#1700000001\nls\n#1700000002\necho it's\n"
+	want = []string{"cat > x <<END\nserver here\nEND", "ls", "echo it's\n"}
+	if got := parseBashHistory(timed); !slices.Equal(got, want) {
+		t.Errorf("with times: got %q, want %q", got, want)
 	}
 }
 

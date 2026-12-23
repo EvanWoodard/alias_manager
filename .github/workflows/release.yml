@@ -25,9 +25,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
+      # "go install" does not find v2 and up unless the module path ends in /v2.
       - name: Check the version
         run: |
-          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if ! [[ "$VERSION" =~ ^v[01]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::The version must look like v1.0.0"
             exit 1
           fi
@@ -38,7 +39,7 @@ jobs:
           mkdir dist
           for arch in arm64:arm64 amd64:x86_64; do
             CGO_ENABLED=0 GOOS=darwin GOARCH="${arch%:*}" \
-              go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o build/alias_manager .
+              go build -trimpath -ldflags "-s -w -X github.com/EvanWoodard/alias_manager/server.version=$VERSION" -o build/alias_manager .
             # Owned by root, because "sudo tar" keeps the owner when it unpacks.
             COPYFILE_DISABLE=1 tar -czf "dist/alias_manager_Darwin_${arch#*:}.tar.gz" \
               --uid 0 --gid 0 -C build alias_manager

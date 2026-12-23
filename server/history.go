@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,7 +14,7 @@ type historyFile struct {
 	shell string
 }
 
-// historyFiles returns the places where the history of zsh and bash can be.
+// historyFiles returns the files that hold the history of zsh and bash.
 func historyFiles(home string) []historyFile {
 	zdotdir := os.Getenv("ZDOTDIR")
 	if zdotdir == "" {
@@ -23,6 +24,7 @@ func historyFiles(home string) []historyFile {
 		{filepath.Join(zdotdir, ".zsh_history"), "zsh"},
 		{filepath.Join(home, ".zsh_history"), "zsh"},
 		{filepath.Join(home, ".zhistory"), "zsh"},
+		{filepath.Join(home, ".histfile"), "zsh"}, // what zsh's own setup offers
 		{filepath.Join(home, ".bash_history"), "bash"},
 	}
 	// Set only if the user exports it, which few do.
@@ -37,7 +39,8 @@ func historyFiles(home string) []historyFile {
 	var unique []historyFile
 	seen := make(map[string]bool)
 	for _, file := range files {
-		if path := filepath.Clean(file.path); !seen[path] {
+		path, err := filepath.EvalSymlinks(file.path)
+		if err == nil && !seen[path] {
 			seen[path] = true
 			unique = append(unique, file)
 		}
@@ -45,7 +48,7 @@ func historyFiles(home string) []historyFile {
 	return unique
 }
 
-// readHistory returns the commands in the history files that exist.
+// readHistory returns the commands in the history files.
 func readHistory(files []historyFile) []string {
 	var commands []string
 	for _, file := range files {
@@ -103,11 +106,52 @@ func unmetafy(content []byte) string {
 var bashHistoryTime = regexp.MustCompile(`^#\d+$`)
 
 func parseBashHistory(content string) []string {
+	lines := strings.Split(content, "\n")
 	var commands []string
-	for _, line := range strings.Split(content, "\n") {
-		if !bashHistoryTime.MatchString(line) {
-			commands = append(commands, line)
+	if slices.ContainsFunc(lines, bashHistoryTime.MatchString) {
+		// Everything between two times is one command.
+		var command []string
+		for _, line := range append(lines, "#0") {
+			if !bashHistoryTime.MatchString(line) {
+				command = append(command, line)
+				continue
+			}
+			if len(command) > 0 {
+				commands = append(commands, strings.Join(command, "\n"))
+			}
+			command = nil
 		}
+		return commands
+	}
+
+	for i := 0; i < len(lines); {
+		n := commandLines(lines[i:])
+		commands = append(commands, strings.Join(lines[i:i+n], "\n"))
+		i += n
 	}
 	return commands
+}
+
+// heredoc matches the start of text that a command reads from the next lines.
+var heredoc = regexp.MustCompile(`<<-?\s*(?:'(\w+)'|"(\w+)"|\\?(\w+))`)
+
+// commandLines returns how many lines the command at the start of lines takes,
+// going by quotes and heredocs that end on a later line. A mistake can look like
+// that too, so it does not search far.
+func commandLines(lines []string) int {
+	lines = lines[:min(len(lines), 100)]
+	if m := heredoc.FindStringSubmatch(lines[0]); m != nil {
+		for i, line := range lines[1:] {
+			if strings.TrimLeft(line, "\t") == m[1]+m[2]+m[3] {
+				return i + 2
+			}
+		}
+		return 1
+	}
+	for i := range lines {
+		if _, _, ok := splitRaw(strings.Join(lines[:i+1], "\n")); ok {
+			return i + 1
+		}
+	}
+	return 1
 }

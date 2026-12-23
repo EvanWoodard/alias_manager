@@ -12,11 +12,6 @@ import (
 
 const zshAlias = "zsh_alias"
 
-var (
-	homeDir, _ = os.UserHomeDir()
-	aliasPath  = filepath.Join(homeDir, ".zsh", "am")
-)
-
 func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {
@@ -26,10 +21,17 @@ func main() {
 			fmt.Print(server.Help)
 			return
 		case "version", "-v", "--version":
-			fmt.Println("alias_manager", currentVersion())
+			fmt.Println("alias_manager", server.Version())
 			return
 		}
 	}
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "AL: could not find your home folder: %v\n", err)
+		os.Exit(1)
+	}
+	aliasPath := filepath.Join(homeDir, ".zsh", "am")
 
 	server.SetupShells(homeDir)
 

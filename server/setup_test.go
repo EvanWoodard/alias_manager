@@ -17,6 +17,9 @@ func TestBashStartupFiles(t *testing.T) {
 		{"new mac", "darwin", nil, []string{".bashrc", ".bash_profile"}},
 		{"mac with a .profile", "darwin", map[string]string{".profile": "x=1"}, []string{".bashrc", ".profile"}},
 		{"mac that loads .bashrc already", "darwin", map[string]string{".bash_profile": ". ~/.bashrc", ".profile": ""}, []string{".bashrc"}},
+		{"mac that loads .bashrc if it exists", "darwin", map[string]string{".bash_profile": "if [ -f \"$HOME/.bashrc\" ]; then\n  source \"$HOME/.bashrc\"\nfi\n"}, []string{".bashrc"}},
+		{"mac that loads .bashrc on one line", "darwin", map[string]string{".bash_profile": "[ -r ~/.bashrc ] && . ~/.bashrc"}, []string{".bashrc"}},
+		{"mac that only mentions .bashrc", "darwin", map[string]string{".bash_profile": "# source ~/.bashrc\nalias rc='vim ~/.bashrc'\n. /etc/bashrc\n"}, []string{".bashrc", ".bash_profile"}},
 	} {
 		home := t.TempDir()
 		for name, content := range tc.files {

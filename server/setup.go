@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -51,11 +52,16 @@ func setupShell(home, shell string) error {
 			errs = append(errs, fmt.Errorf("could not set up %s: %w", shell, err))
 		}
 		if added {
-			say(fmt.Sprintf("Added alias manager to ~/%s. Terminals that are already open need \"source ~/%s\" once to pick up alias changes", name, name))
+			notify(fmt.Sprintf("Added alias manager to ~/%s. Terminals that are already open need \"source ~/%s\" once to pick up alias changes", name, name))
 		}
 	}
 	return errors.Join(errs...)
 }
+
+// sourcesBashrc finds a command that reads ~/.bashrc. Only naming the file, as in
+// a comment, does not count. Missing an unusual way to read it does no harm,
+// because the aliases are then loaded twice.
+var sourcesBashrc = regexp.MustCompile(`(?m)^[ \t]*(?:[^#\n]*(?:&&|\|\||;|\{|then)[ \t]*)?(?:\\?\.|source)[ \t]+\S*/\.bashrc\b`)
 
 // bashStartupFiles returns the files that need to load the aliases. On macOS a
 // new terminal is a login shell, for which bash reads another file than .bashrc.
@@ -71,7 +77,7 @@ func bashStartupFiles(home, goos string) []string {
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if strings.Contains(string(contents), "bashrc") {
+		if sourcesBashrc.Match(contents) {
 			return files
 		}
 		return append(files, name)

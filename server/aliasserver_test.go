@@ -189,6 +189,16 @@ func TestSavingRepairsLinesFromEarlierVersions(t *testing.T) {
 	}
 }
 
+// This looks like what an earlier version wrote for a value with quotes in it.
+func TestSavingKeepsQuotesInsideMultiLineAliases(t *testing.T) {
+	const start = "alias first='awk '\"'\"'\n{ print $1 }\n'\"'\"''\n"
+	a, path := newTestServer(t, start)
+	a.createAlias("x", "true")
+	if got, want := readFile(t, path), start+"alias x='true'\n"; got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestDefaultAliasesLoad(t *testing.T) {
 	requireZsh(t)
 	_, path := newTestServer(t, DefaultAliases)

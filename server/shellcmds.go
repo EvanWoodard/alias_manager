@@ -24,7 +24,7 @@ fi
 const ImportBash = `
 # This loads the aliases from alias manager
 if [ -n "$BASH_VERSION" ] && [ -f ~/.zsh/am/reload.bash ]; then
-	. ~/.zsh/am/reload.bash
+	\. ~/.zsh/am/reload.bash
 fi
 `
 
@@ -39,6 +39,8 @@ _am_reload() {
 	local contents="${mapfile[$HOME/.zsh/am/zsh_alias]-}"
 	[[ "$contents" == "$_am_loaded" ]] && return 0
 	typeset -g _am_loaded="$contents"
+	# Drop everything first, or functions in the file would pick up its aliases.
+	_am_forget_removed ""
 	[[ -f ~/.zsh/am/zsh_alias ]] && source ~/.zsh/am/zsh_alias
 	_am_forget_removed "$contents"
 	return 0
@@ -107,53 +109,56 @@ _am_alias() {
 	local word
 	for word in "$@"; do
 		[[ "$word" == *=* ]] || continue
+		builtin alias -- "$word" 2>/dev/null || continue
 		_am_names[${#_am_names[@]}]="${word%%=*}"
 		_am_values[${#_am_values[@]}]="${word#*=}"
 	done
-	builtin alias "$@"
+}
+
+# Drops the aliases that the file defined. One whose value has changed since it
+# was loaded is the user's own, and is kept.
+_am_forget() {
+	local i now old
+	for ((i = 0; i < ${#_am_names[@]}; i++)); do
+		now="$(builtin alias -- "${_am_names[i]}" 2>/dev/null)" || continue
+		old="$(builtin alias -- "${_am_names[i]}=${_am_values[i]}"; builtin alias -- "${_am_names[i]}")"
+		[ "$now" = "$old" ] && builtin unalias -- "${_am_names[i]}"
+	done
+	_am_names=()
+	_am_values=()
 }
 
 # Sources the alias file if its contents changed since this shell last read it.
 # It runs before each prompt, and passes on the status of the last command.
 _am_reload() {
 	local _am_status=$? _am_contents=
+	# set -x would print the whole file at every prompt.
+	[[ $- == *x* ]] && return $_am_status
 	if [[ -f ~/.zsh/am/zsh_alias ]]; then
 		IFS= read -r -d '' _am_contents < ~/.zsh/am/zsh_alias || :
 	fi
-	[[ "$_am_contents" == "$_am_loaded" ]] && return $_am_status
+	[ "$_am_contents" = "$_am_loaded" ] && return $_am_status
 	_am_loaded="$_am_contents"
 
-	local -a _am_old_names _am_old_values
-	_am_old_names=(${_am_names[@]+"${_am_names[@]}"})
-	_am_old_values=(${_am_values[@]+"${_am_values[@]}"})
-	_am_names=()
-	_am_values=()
+	# Before the file is read again, or its functions would pick up its aliases.
+	_am_forget
 	if [[ -f ~/.zsh/am/zsh_alias ]]; then
 		alias() { _am_alias "$@"; }
 		source ~/.zsh/am/zsh_alias
 		unset -f alias
 	fi
-
-	# Sourcing the file never takes an alias away, so drop the ones that it no
-	# longer has. An alias whose value has changed since it was loaded is the
-	# user's own, and is kept.
-	local i kept=$'\n' now old
-	for ((i = 0; i < ${#_am_names[@]}; i++)); do
-		kept="$kept${_am_names[i]}"$'\n'
-	done
-	for ((i = 0; i < ${#_am_old_names[@]}; i++)); do
-		[[ "$kept" == *$'\n'"${_am_old_names[i]}"$'\n'* ]] && continue
-		now="$(builtin alias -- "${_am_old_names[i]}" 2>/dev/null)" || continue
-		old="$(builtin alias -- "${_am_old_names[i]}=${_am_old_values[i]}"; builtin alias -- "${_am_old_names[i]}")"
-		[[ "$now" == "$old" ]] && builtin unalias -- "${_am_old_names[i]}"
-	done
 	return $_am_status
 }
 
 # The first time, the file is read here and not in a function, so that variables
 # declared in it are not local to the function.
-_am_names=()
-_am_values=()
+# When .bashrc is read again, what it loaded before goes first.
+if [[ -n "${_am_names+x}" ]]; then
+	_am_forget
+else
+	_am_names=()
+	_am_values=()
+fi
 _am_loaded=
 if [[ -f ~/.zsh/am/zsh_alias ]]; then
 	IFS= read -r -d '' _am_loaded < ~/.zsh/am/zsh_alias || :
@@ -162,8 +167,12 @@ if [[ -f ~/.zsh/am/zsh_alias ]]; then
 	unset -f alias
 fi
 
+# An exported PROMPT_COMMAND reaches shells that lack the function, so it goes
+# through a variable that they do not have. "&& :" keeps the status without
+# setting off an ERR trap or set -e. printf leaves a readonly variable alone.
+_am_hook=_am_reload
 case "${PROMPT_COMMAND-}" in
-	*_am_reload*) ;;
-	*) PROMPT_COMMAND="_am_reload${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
+	*_am_hook*) ;;
+	*) printf -v PROMPT_COMMAND %s '${_am_hook-:} && :'"${PROMPT_COMMAND:+; $PROMPT_COMMAND}" 2>/dev/null || : ;;
 esac
 `

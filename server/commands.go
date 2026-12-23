@@ -32,7 +32,8 @@ AL asks for a name or command that you leave out. Short forms: n (new), e (edit)
 mv (rename), r (remove), l (list), s (search), u (undo), h (help), q (exit).
 
 Options go in front of the name:
-  --force, -f   do not ask before replacing an alias or hiding a command
+  --force, -f   do not ask before replacing an alias or hiding a command; also
+                for undo, if you edited the alias file by hand
   -g            a zsh global alias, which works anywhere in a command
   -s            a zsh suffix alias, which opens files that end in the name
 `
@@ -48,8 +49,7 @@ func (a *aliasServer) chooseTarget(args *arguments, question string) (target, er
 	if err != nil {
 		return t, err
 	}
-	t.name, err = normalizeName(t.kind + answer)
-	return t, err
+	return t, t.setName(answer)
 }
 
 func (a *aliasServer) newCmd(args *arguments) error {
@@ -63,18 +63,15 @@ func (a *aliasServer) newCmd(args *arguments) error {
 	if err != nil {
 		return err
 	}
-	current, exists := findAlias(entries, t.name)
-	if exists && given && value == current {
-		a.log(fmt.Sprintf("%s already runs %s", t.name, value))
-		return nil
-	}
-	if exists && !t.force {
-		if err := a.confirmReplace(t.name, current); err != nil {
+	current, exists := findTaken(entries, t.name)
+	same := exists && given && current.name == t.name && current.value == value
+	if exists && !same && !t.force {
+		if err := a.confirmReplace(current); err != nil {
 			return err
 		}
 	}
 	if !given {
-		if value, err = a.ask("Alias function:"); err != nil {
+		if value, err = a.ask("Command to run:"); err != nil {
 			return err
 		}
 	}
@@ -82,29 +79,36 @@ func (a *aliasServer) newCmd(args *arguments) error {
 		return errors.New("nothing changed, because an alias needs a command to run")
 	}
 	if !exists && !t.force {
-		if err := a.confirmHide(t.name, value); err != nil {
+		if err := a.confirmHide(entries, t.name, value); err != nil {
 			return err
 		}
 	}
 
+	// Also if it is the same, because saving repairs what old versions wrote.
 	if err := a.createAlias(t.name, value); err != nil {
 		return err
 	}
-	verb := "Created"
-	if exists {
-		verb = "Replaced"
+	switch {
+	case same:
+		a.log(fmt.Sprintf("%s already runs %s", t.name, value))
+	case exists:
+		a.log(fmt.Sprintf("Replaced %s: %s", t.name, value))
+	default:
+		a.log(fmt.Sprintf("Created %s: %s", t.name, value))
 	}
-	a.log(fmt.Sprintf("%s %s: %s", verb, t.name, value))
 	return nil
 }
 
-func (a *aliasServer) confirmReplace(name, current string) error {
-	return a.confirm(fmt.Sprintf("%s already runs %s. Replace it?", name, current))
+func (a *aliasServer) confirmReplace(current entry) error {
+	return a.confirm(fmt.Sprintf("%s already runs %s. Replace it?", current.name, current.value))
 }
 
 // confirmHide asks before an alias takes the place of a command.
-func (a *aliasServer) confirmHide(name, value string) error {
+func (a *aliasServer) confirmHide(entries []entry, name, value string) error {
 	hidden := hiddenCommand(name, value)
+	if functionNames(entries)[strings.TrimPrefix(name, "-g ")] {
+		hidden = fmt.Sprintf("%s is a function in your alias file", name)
+	}
 	if hidden == "" {
 		return nil
 	}
@@ -118,6 +122,9 @@ func (a *aliasServer) createAlias(name, fn string) error {
 		return err
 	}
 	return a.save(func(entries []entry) ([]entry, error) {
+		if other := sameTable(name); other != "" {
+			entries, _ = deleteAlias(entries, other)
+		}
 		return setAlias(entries, name, fn), nil
 	})
 }
@@ -138,21 +145,24 @@ func (a *aliasServer) editCmd(args *arguments) error {
 
 	value, given := args.rest()
 	if !given {
-		if value, err = a.askEdit(t.name, current); err != nil {
+		if isFilledIn(current) {
+			return fmt.Errorf("%s has a part that your shell fills in when it starts, and editing it here would lose that. Change it in %s", t.name, a.aliasFile())
+		}
+		if value, err = a.askEdit(t.name, current.value); err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(value) == "" {
 		return errors.New("nothing changed, because an alias needs a command to run. Use remove to take it away")
 	}
-	if value == current {
-		a.log(fmt.Sprintf("%s is unchanged", t.name))
-		return nil
-	}
 	if err := a.createAlias(t.name, value); err != nil {
 		return err
 	}
-	a.log(fmt.Sprintf("Changed %s: %s", t.name, value))
+	if value == current.value {
+		a.log(fmt.Sprintf("%s is unchanged", t.name))
+	} else {
+		a.log(fmt.Sprintf("Changed %s: %s", t.name, value))
+	}
 	return nil
 }
 
@@ -177,7 +187,7 @@ func (a *aliasServer) renameCmd(args *arguments) error {
 	if err != nil {
 		return err
 	}
-	value, exists := findAlias(entries, from.name)
+	current, exists := findAlias(entries, from.name)
 	if !exists {
 		return errNoAlias(from.name)
 	}
@@ -199,10 +209,10 @@ func (a *aliasServer) renameCmd(args *arguments) error {
 	}
 
 	if !from.force && !to.force {
-		if current, taken := findAlias(entries, to.name); taken {
-			err = a.confirmReplace(to.name, current)
+		if taken, ok := findTaken(entries, to.name); ok && taken.name != from.name {
+			err = a.confirmReplace(taken)
 		} else {
-			err = a.confirmHide(to.name, value)
+			err = a.confirmHide(entries, to.name, current.value)
 		}
 		if err != nil {
 			return err
@@ -338,6 +348,11 @@ func sortNames(names []string) []string {
 // undoCmd swaps the alias file with the version before the last save, so that a
 // second undo goes forward again.
 func (a *aliasServer) undoCmd(args *arguments) error {
+	option, _ := args.next()
+	force := option == "--force" || option == "-f"
+	if option != "" && !force {
+		return fmt.Errorf("undo does not take %q. It takes back the last change", option)
+	}
 	if err := args.none("undo"); err != nil {
 		return err
 	}
@@ -353,16 +368,14 @@ func (a *aliasServer) undoCmd(args *arguments) error {
 		return err
 	}
 
-	// At every moment there is a file that holds each of the two versions.
-	swap := a.previousFile() + ".new"
-	if err := a.writePrevious(swap, current); err != nil {
-		return fmt.Errorf("nothing changed, because the current aliases could not be backed up: %w", err)
+	if a.editedByHand(current) && !force {
+		if err := a.confirm("Your alias file was edited by hand after the last change, and undo would take that back too. Go ahead?"); err != nil {
+			return err
+		}
 	}
-	if err := a.writeAliasFile(string(previous)); err != nil {
+	defer a.lock()()
+	if err := a.replaceAliases(current, string(previous)); err != nil {
 		return err
-	}
-	if err := os.Rename(swap, a.previousFile()); err != nil {
-		return fmt.Errorf("could not keep the change for another undo: %w", err)
 	}
 
 	before := aliasMap(parseAliasFile(current))
@@ -421,12 +434,4 @@ func (a *aliasServer) setupCmd(args *arguments) error {
 
 func errNoAlias(name string) error {
 	return fmt.Errorf("could not find an alias named %s", name)
-}
-
-// aliasKind returns the "-g " or "-s " in front of a global or suffix alias name.
-func aliasKind(name string) string {
-	if strings.HasPrefix(name, "-g ") || strings.HasPrefix(name, "-s ") {
-		return name[:3]
-	}
-	return ""
 }

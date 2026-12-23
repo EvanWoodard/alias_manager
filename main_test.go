@@ -239,6 +239,31 @@ func TestOutputAndExitStatus(t *testing.T) {
 	}
 }
 
+func TestSavesAtTheSameTimeAllCount(t *testing.T) {
+	home := t.TempDir()
+	if out, err := tool(home, "list").CombinedOutput(); err != nil {
+		t.Fatalf("list failed: %v\n%s", err, out)
+	}
+	const saves = 20
+	var running []*exec.Cmd
+	for i := range saves {
+		cmd := tool(home, "new", "parallel"+strconv.Itoa(i), "true")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		running = append(running, cmd)
+	}
+	for _, cmd := range running {
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}
+	out, err := tool(home, "search", "parallel").Output()
+	if got := strings.Count(string(out), "\n"); err != nil || got != saves {
+		t.Errorf("%d of %d aliases were saved, %v", got, saves, err)
+	}
+}
+
 func TestHelpAndVersionSetNothingUp(t *testing.T) {
 	home := t.TempDir()
 	for _, arg := range []string{"help", "--help", "version", "--version"} {
@@ -271,6 +296,10 @@ func TestEditInTerminal(t *testing.T) {
 			if strings.HasPrefix(string(version), "3.") {
 				t.Skip("this bash cannot start with text on the line")
 			}
+			stty, err := exec.LookPath("stty")
+			if err != nil {
+				t.Skip("stty is not installed")
+			}
 			bin := t.TempDir()
 			if err := os.Symlink(editor, filepath.Join(bin, tc.editors)); err != nil {
 				t.Fatal(err)
@@ -284,14 +313,14 @@ func TestEditInTerminal(t *testing.T) {
 zmodload zsh/zpty zsh/zselect || exit 77
 PATH=$3 AM_TEST_RUN_MAIN=1
 export PATH AM_TEST_RUN_MAIN
-zpty tool "trap : INT; ${(q)1} edit zz; print fin\"\"ished"
+zpty tool "trap : INT; ${(q)1} edit zz; $4 -a; print fin\"\"ished"
 zpty -r -m tool out '*zz:*' || exit 2
 zselect -t 50
 zpty -w -n tool "${(g::)2}"
 zpty -r -m tool out '*finished*' || exit 3
 print -r -- "$out"
 `
-			cmd := exec.Command(zsh, "-f", "-c", driver, "driver", os.Args[0], tc.keys, bin)
+			cmd := exec.Command(zsh, "-f", "-c", driver, "driver", os.Args[0], tc.keys, bin, stty)
 			cmd.Env = envWithHome(home)
 			out, err := cmd.CombinedOutput()
 			if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
@@ -299,6 +328,9 @@ print -r -- "$out"
 			}
 			if err != nil {
 				t.Fatalf("driver failed: %v\n%s", err, out)
+			}
+			if !strings.Contains(string(out), " icanon") {
+				t.Errorf("the terminal was not put back in order:\n%s", out)
 			}
 			list, err := tool(home, "search", "zz").Output()
 			if want := "zz  " + tc.want + "\n"; err != nil || string(list) != want {
@@ -320,7 +352,7 @@ func bashSession(t *testing.T, home string, lines ...string) string {
 		}
 	}
 	cmd := exec.Command(bash, "-i")
-	cmd.Env = envWithHome(home, "AM_TOOL="+os.Args[0], "PS1=", "HISTFILE=")
+	cmd.Env = envWithHome(home, "AM_TOOL="+os.Args[0], "AM_FILE="+reloadAfter, "PS1=", "HISTFILE=")
 	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -402,5 +434,60 @@ func TestOpenBashPicksUpChanges(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Logf("bash printed:\n%s", out)
+	}
+}
+
+// The aliases that a shell has loaded must not get in the way when it reads the
+// file again: a function cannot be defined under the name of an alias, and an
+// alias inside a function of its own would make that call itself forever.
+const reloadBefore = "alias amfn='echo old'\nalias pwd='ampwd'\nalias amkeep='echo keep'\n"
+const reloadAfter = "amfn() { echo \"fn $1\"; }\nampwd() { pwd; }\nalias pwd='ampwd'\nalias amkeep='echo keep'\n"
+
+func TestOpenBashReadsFunctionsAgain(t *testing.T) {
+	home := setUpBash(t, reloadBefore)
+	out := bashSession(t, home,
+		"cd /",
+		`printf '%s' "$AM_FILE" > ~/.zsh/am/zsh_alias`,
+		"amfn one; amkeep; pwd",
+		"source ~/.bashrc; amfn two")
+	if !strings.Contains(out, "\nfn one\nkeep\n/\n") || !strings.Contains(out, "\nfn two\n") {
+		t.Errorf("bash printed:\n%s", out)
+	}
+}
+
+func TestOpenZshReadsFunctionsAgain(t *testing.T) {
+	zsh := requireZsh(t)
+	home := t.TempDir()
+	save(t, home)
+	aliasFile := filepath.Join(home, ".zsh", "am", zshAlias)
+	if err := os.WriteFile(aliasFile, []byte(reloadBefore), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(zsh, "-f", "-c", `
+setopt aliases # off in scripts
+source ~/.zshrc
+cd /
+print -rn -- "$AM_FILE" > ~/.zsh/am/zsh_alias
+_am_reload
+eval 'amfn one; amkeep; pwd'
+`)
+	cmd.Env = envWithHome(home, "AM_FILE="+reloadAfter)
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "fn one\nkeep\n/\n" {
+		t.Errorf("zsh printed, %v:\n%s", err, out)
+	}
+}
+
+// Earlier versions wrote aliases without quotes, which bash complains about.
+func TestBashStartsQuietly(t *testing.T) {
+	home := setUpBash(t, "alias ga=git add --all\nalias gc=git commit -m\nalias a/b='x'\nalias amok='echo fine'\n")
+	out := bashSession(t, home, "export PROMPT_COMMAND", `"$BASH" --norc -i <<< 'echo child'`, "amok")
+	for _, unwanted := range []string{"not found", "invalid"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("unexpected %q in:\n%s", unwanted, out)
+		}
+	}
+	if !strings.Contains(out, "child\n") || !strings.Contains(out, "fine\n") {
+		t.Errorf("bash printed:\n%s", out)
 	}
 }

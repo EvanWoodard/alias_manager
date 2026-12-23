@@ -37,7 +37,7 @@ func hiddenCommand(name, value string) string {
 	}
 	name = strings.TrimPrefix(name, "-g ")
 	// Adding options, as in ls='ls -l', still runs the command.
-	if firstCommand(value) == name {
+	if runsCommand(value, name) {
 		return ""
 	}
 	if shellWords[name] {
@@ -52,14 +52,17 @@ func hiddenCommand(name, value string) string {
 	return ""
 }
 
-// firstCommand returns the name of the program that a command starts with.
-func firstCommand(command string) string {
+// runsCommand reports whether a command starts by running the named one.
+func runsCommand(command, name string) bool {
 	for _, word := range strings.Fields(command) {
+		if word == name {
+			return true
+		}
 		if !runners[word] && !isAssignment(word) {
-			return word
+			return false
 		}
 	}
-	return ""
+	return false
 }
 
 // isAssignment reports whether word sets a variable, as in LANG=C sort.

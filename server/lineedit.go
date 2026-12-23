@@ -23,6 +23,7 @@ var lineEditors = []struct {
 }{
 	{"zsh", []string{"-f", "-c", `
 		[[ -t 0 && -t 1 ]] && zmodload zsh/zle || exit 3
+		trap 'exit 1' INT # vared puts the terminal back in order only if zsh lives on
 		text="$2"
 		vared -p "${1//\%/%%} " text && print -rn -- "$text" >&3`}},
 	// bash can start with text already on the line since version 4. The one that

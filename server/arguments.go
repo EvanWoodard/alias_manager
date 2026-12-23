@@ -38,8 +38,10 @@ func (g *arguments) next() (word string, ok bool) {
 	if g.line == "" {
 		return "", false
 	}
-	end := strings.IndexAny(g.line, " \t")
-	if end < 0 {
+	end := len(quotedPrefix.FindString(g.line))
+	if space := strings.IndexAny(g.line[end:], " \t"); space >= 0 {
+		end += space
+	} else {
 		end = len(g.line)
 	}
 	word, g.line = g.line[:end], g.line[end:]
@@ -66,9 +68,17 @@ func (g *arguments) rest() (command string, ok bool) {
 	// The shell removed the quotes from each word, so put back the ones that the
 	// command needs to mean the same thing again.
 	quoted := make([]string, len(words))
+	variables := true
 	for i, word := range words {
-		quoted[i] = word
-		if !plainWord.MatchString(word) {
+		variables = variables && isAssignment(word)
+		switch {
+		case plainWord.MatchString(word):
+			quoted[i] = word
+		case variables:
+			// Quotes around the name would make it a command.
+			name, value, _ := strings.Cut(word, "=")
+			quoted[i] = name + "=" + quote(value)
+		default:
 			quoted[i] = quote(word)
 		}
 	}
@@ -83,8 +93,13 @@ func (g *arguments) none(command string) error {
 	return nil
 }
 
-// plainWord matches words that mean the same with and without quotes.
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+:,./=-]*$`)
+var (
+	// plainWord matches words that mean the same with and without quotes, and
+	// words of the shell's own grammar, which quotes would turn into commands.
+	plainWord = regexp.MustCompile(`^([A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+:,./=-]*|!|\[\[?|\]\]?)$`)
+
+	quotedPrefix = regexp.MustCompile(`^('[^']*'|"([^"\\]|\\.)*")`)
+)
 
 // unquote removes the quotes from text that is one quoted word. Anything else is
 // returned as it is.
@@ -104,6 +119,14 @@ type target struct {
 	name  string // empty if it was left out
 	kind  string // "-g " or "-s " if that was given
 	force bool
+}
+
+func (t *target) setName(name string) (err error) {
+	if strings.TrimSpace(name) == "" {
+		return errInvalidName
+	}
+	t.name, err = normalizeName(t.kind + name)
+	return err
 }
 
 // target takes an alias name and the options in front of it.
@@ -130,8 +153,6 @@ func (g *arguments) target() (target, error) {
 				return t, fmt.Errorf("unknown option %s (put -- in front of a name that starts with -)", word)
 			}
 		}
-		name, err := normalizeName(t.kind + word)
-		t.name = name
-		return t, err
+		return t, t.setName(word)
 	}
 }

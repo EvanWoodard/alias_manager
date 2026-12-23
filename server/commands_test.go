@@ -49,6 +49,11 @@ func TestCommands(t *testing.T) {
 		{"new global", []string{"new", "-g", "G", "| grep"}, "", start + "alias -g G='| grep'\n", false},
 		{"new with a dash", []string{"new", "--", "-x", "true"}, "", start + "alias -- -x='true'\n", false},
 		{"new with an unknown option", []string{"new", "-x", "true"}, "", start, true},
+		{"new with a variable in front", []string{"new", "x", "A=1", "B=a b", "env"}, "", start + `alias x='A=1 B='\''a b'\'' env'` + "\n", false},
+		{"new global without a name", []string{"new", "-g", "", "true"}, "", start, true},
+		{"new global, asks for a name", []string{"new", "-g"}, "\ntrue\n", start, true},
+		{"new global in place of a regular one", []string{"new", "-g", "gs", "| sort"}, "y\n", "alias gp='git push'\nalias -g gs='| sort'\n", false},
+		{"new global in place of a regular one declined", []string{"new", "-g", "gs", "| sort"}, "n\n", start, true},
 		{"new without a command", []string{"new", "x", ""}, "", start, true},
 		{"new again", []string{"new", "gp", "git push"}, "", start, false},
 
@@ -62,6 +67,7 @@ func TestCommands(t *testing.T) {
 		{"hide declined", []string{"new", "prog", "echo hi"}, "n\n", start, true},
 		{"hide a builtin", []string{"new", "cd", "echo hi"}, "n\n", start, true},
 		{"hide forced", []string{"new", "--force", "prog", "echo hi"}, "", start + "alias prog='echo hi'\n", false},
+		{"adding options to a word that runs others", []string{"new", "time", "time -p"}, "", start + "alias time='time -p'\n", false},
 		{"adding options hides nothing", []string{"new", "prog", "prog -x"}, "", start + "alias prog='prog -x'\n", false},
 
 		{"edit", []string{"edit", "gs", "git status -sb"}, "", replaceGS("alias gs='git status -sb'  # often\n"), false},
@@ -73,6 +79,7 @@ func TestCommands(t *testing.T) {
 		{"rename asks", []string{"rename"}, "gs\ngst\n", replaceGS("alias gst='git status'  # often\n"), false},
 		{"rename onto another", []string{"rename", "gs", "gp"}, "y\n", "alias gp='git status'  # often\n", false},
 		{"rename onto another declined", []string{"rename", "gs", "gp"}, "n\n", start, true},
+		{"rename to a global one", []string{"rename", "gs", "-g", "gs"}, "", replaceGS("alias -g gs='git status'  # often\n"), false},
 		{"rename onto a program", []string{"rename", "gs", "prog"}, "n\n", start, true},
 		{"rename unknown", []string{"rename", "nope", "x"}, "", start, true},
 		{"rename too much", []string{"rename", "gs", "x", "y"}, "", start, true},
@@ -110,6 +117,7 @@ func TestTypedCommands(t *testing.T) {
 		{`new x echo it's`, "x", `echo it's`},
 		{`new -g G | grep`, "-g G", `| grep`},
 		{`new "x" true`, "x", `true`},
+		{`new "-g G" "| grep"`, "-g G", `| grep`},
 	} {
 		emptyPath(t)
 		a, _ := newTestServer(t, "")
@@ -121,6 +129,15 @@ func TestTypedCommands(t *testing.T) {
 		if got := a.aliases[tc.name]; got != tc.value {
 			t.Errorf("%s: saved %q, want %q", tc.line, got, tc.value)
 		}
+	}
+}
+
+func TestTypedNameWithSpaceIsRefused(t *testing.T) {
+	a, path := newTestServer(t, "")
+	args := typedArguments(`new "my gs" git status`)
+	cmd, _ := args.next()
+	if err := a.runCmd(context.Background(), cmd, args); err == nil {
+		t.Errorf("no error, and the file is %q", readFile(t, path))
 	}
 }
 
@@ -212,6 +229,118 @@ func TestUndo(t *testing.T) {
 	info, err := os.Stat(a.previousFile())
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Errorf("previous file: %v, %v; want mode 0600", info.Mode(), err)
+	}
+}
+
+func TestUndoAsksAboutEditsMadeByHand(t *testing.T) {
+	a, path := newTestServer(t, "alias x='true'\n")
+	if err := a.createAlias("y", "true"); err != nil {
+		t.Fatal(err)
+	}
+	edited := readFile(t, path) + "deploy() { true; }\n"
+	if err := os.WriteFile(path, []byte(edited), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []string{"", "n\n"} {
+		if err := runWithInput(t, a, answer, "undo"); err == nil || readFile(t, path) != edited {
+			t.Errorf("answer %q: error = %v, file:\n%s", answer, err, readFile(t, path))
+		}
+	}
+	if err := runWithInput(t, a, "", "undo", "--force"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFile(t, path), "alias x='true'\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if err := runWithInput(t, a, "", "undo"); err != nil || readFile(t, path) != edited {
+		t.Errorf("second undo: error = %v, file:\n%s", err, readFile(t, path))
+	}
+}
+
+func TestFailedSaveChangesNothing(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write to read-only files")
+	}
+	a, path := newTestServer(t, "alias x='true'\n")
+	if err := a.createAlias("y", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.createAlias("z", "true"); err == nil {
+		t.Error("saving to a read-only file reported success")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWithInput(t, a, "", "undo"); err != nil {
+		t.Error(err)
+	}
+	if got, want := readFile(t, path), "alias x='true'\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	files, _ := filepath.Glob(path + "*.tmp")
+	if len(files) > 0 {
+		t.Errorf("left behind %q", files)
+	}
+}
+
+func TestSavingKeepsLink(t *testing.T) {
+	a, path := newTestServer(t, "")
+	target := filepath.Join(t.TempDir(), "dotfile")
+	if err := os.Rename(path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.createAlias("x", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFile(t, target), "alias x='true'\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The shell fills in variables in double quotes when it loads the file, which
+// single quotes would put off until the alias is used.
+func TestFilledInAliases(t *testing.T) {
+	emptyPath(t)
+	const start = "alias ll=\"ls $LS_OPTS\"  # long\nalias e=$EDITOR\nalias -g 'G=| grep'\nalias ok='echo $HOME'\n"
+	a, path := newTestServer(t, start)
+	if err := runWithInput(t, a, "ls -l\n", "edit", "ll"); err == nil {
+		t.Error("editing in place did not refuse")
+	}
+	if err := runWithInput(t, a, "", "new", "-f", "ll", "ls $LS_OPTS"); err != nil {
+		t.Error(err)
+	}
+	if got := readFile(t, path); got != start {
+		t.Errorf("file changed to:\n%s", got)
+	}
+
+	for _, args := range [][]string{{"ll", "la"}, {"e", "ed"}, {"-g", "G", "GG"}, {"ok", "o.k"}} {
+		if err := runWithInput(t, a, "", append([]string{"rename"}, args...)...); err != nil {
+			t.Error(err)
+		}
+	}
+	want := "alias la=\"ls $LS_OPTS\"  # long\nalias ed=$EDITOR\nalias -g GG='| grep'\nalias o.k='echo $HOME'\n"
+	if got := readFile(t, path); got != want {
+		t.Errorf("after renaming:\n%s\nwant:\n%s", got, want)
+	}
+	if err := runWithInput(t, a, "echo hi\n", "edit", "o.k"); err != nil {
+		t.Errorf("an ordinary alias with a variable: %v", err)
+	}
+}
+
+func TestFunctionsInTheAliasFileAreNotHiddenSilently(t *testing.T) {
+	emptyPath(t)
+	const start = "gs() { git status; }\nfunction gd { git diff; }\n"
+	for _, name := range []string{"gs", "gd"} {
+		a, path := newTestServer(t, start)
+		if err := runWithInput(t, a, "n\n", "new", name, "true"); err == nil || readFile(t, path) != start {
+			t.Errorf("%s: error = %v, file:\n%s", name, err, readFile(t, path))
+		}
 	}
 }
 

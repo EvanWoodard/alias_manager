@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ const (
 	minUses        = 3  // times a command was typed
 	minLength      = 8  // characters in a command
 	minSaved       = 30 // characters that an alias would have saved in total
+	maxWords       = 12 // words at the start of a command that are looked at
 )
 
 // suggestion is a short name for the start of commands that were typed often.
@@ -44,9 +46,9 @@ func (a *aliasServer) suggestCmd(args *arguments) error {
 
 	history := readHistory(historyFiles(home))
 	if len(history) == 0 {
-		return errors.New("could not find any shell history to look at")
+		return errors.New("could not find your shell history. If you keep it in another file, use: HISTFILE=/path/to/file alias_manager suggest")
 	}
-	suggestions := suggestAliases(history, a.aliases)
+	suggestions := suggestAliases(history, a.aliases, functionNames(entries))
 	if len(suggestions) == 0 {
 		a.log("Nothing to suggest: no long command without an alias shows up often in your shell history")
 		return nil
@@ -123,12 +125,26 @@ type typedCommand struct {
 // suggestAliases picks the commands for which an alias would have saved the most
 // typing. Most commands are typed with something different at the end each time,
 // so it looks at how they start too: "git commit -m" is worth an alias even if no
-// message was used twice.
-func suggestAliases(history []string, aliases map[string]string) []suggestion {
+// message was used twice. Names in functions are not used.
+func suggestAliases(history []string, aliases map[string]string, functions map[string]bool) []suggestion {
+	taken := maps.Clone(functions)
+	if taken == nil {
+		taken = make(map[string]bool)
+	}
+	typedNames := make(map[string]int)
+
 	var commands []*typedCommand
 	byText := make(map[string]*typedCommand)
 	starts := make(map[string][]*typedCommand)
 	for _, line := range history {
+		// A short name that was typed before may well be an alias or a function
+		// from another file, but a single time can be a slip.
+		if words := strings.Fields(line); len(words) > 0 {
+			if typedNames[words[0]]++; typedNames[words[0]] > 1 {
+				taken[words[0]] = true
+			}
+		}
+
 		options := aliasable(line)
 		if len(options) == 0 {
 			continue
@@ -148,12 +164,12 @@ func suggestAliases(history []string, aliases map[string]string) []suggestion {
 		}
 	}
 
-	taken := make(map[string]bool)
 	for name, value := range aliases {
 		taken[strings.TrimPrefix(name, "-g ")] = true
 		if aliasKind(name) != "" {
 			continue
 		}
+		delete(starts, value)
 		for _, c := range commands {
 			if c.text == value || strings.HasPrefix(c.text, value+" ") {
 				c.saved = max(c.saved, len(value)-len(name))
@@ -168,10 +184,8 @@ func suggestAliases(history []string, aliases map[string]string) []suggestion {
 			length := len(start) - len(initials(start))
 			uses, saved := 0, 0
 			for _, c := range typed {
-				if length > c.saved {
-					uses += c.uses
-					saved += c.uses * (length - c.saved)
-				}
+				uses += c.uses
+				saved += c.uses * max(0, length-c.saved)
 			}
 			if uses < minUses || saved < mostSaved || saved == mostSaved && start >= best.command {
 				continue
@@ -199,13 +213,34 @@ func suggestAliases(history []string, aliases map[string]string) []suggestion {
 
 var (
 	// looksSecret matches commands that may hold a password or key, which should
-	// not be copied to another file.
-	looksSecret = regexp.MustCompile(`(?i)pass|secret|token|api.?key|credential|authorization|bearer|\s(-u|--user)[ =]?\S+:\S|mysql.*\s-p\S|://[^/\s]*:[^/\s]*@`)
+	// not be copied to another file. It cannot know them all, so it is broad.
+	looksSecret = regexp.MustCompile(strings.Join([]string{
+		// Words that say so.
+		`(?i)pass|pwd|psk|secret|token|(api|access|private).?key|credential|authorization|bearer|cookie`,
+		`key["']?[=:]|[_-](pat|auth|key)=|hooks\.slack|unlock-keychain|vault (login|operator unseal)`,
+		// Options that take a password, for programs known to have them.
+		`\s(-u|--user|-a)[ =]?\S+:\S|\blogin\b.*\s-p|sudo.*\s-S\b`,
+		`(mysql|mariadb|mongo|redis-cli|sqlcmd|ldap\w+|zip|7z\w*|openssl|smbclient)\b.*(\s-[apwk]\s?\S|%)`,
+		// An address with a login in it.
+		`://[^/\s]*@`,
+		// The way that the keys of well-known services start.
+		`\b(gh[pousr]_|github_pat_|glpat-|sk[-_]|xox[a-z]-|AKIA|AIza|eyJ|hvs\.)`,
+	}, "|"))
 
 	// notWorthNaming matches commands that should not get a short name: the ones
-	// that delete files, where a slip does harm, and the ones about aliases.
-	notWorthNaming = regexp.MustCompile(`^(sudo )?(rm|dd|mkfs\S*|(\S*/)?alias_manager|alias|unalias)( |$)`)
+	// that destroy something, where a slip does harm, and the ones about aliases.
+	notWorthNaming = regexp.MustCompile(`(^|[\s;&|])(rm|dd|mkfs\S*|shred|delete|destroy|prune|purge|git clean|--hard|--force)([\s;&|]|$)` +
+		`|^(\S*/)?(alias_manager|alias|unalias)( |$)`)
 )
+
+// looksRandom reports whether a word looks like a generated key: long, with both
+// letters and digits, and not a path or a name made of parts.
+func looksRandom(word string) bool {
+	word = strings.Trim(word, `'"`)
+	return len(word) >= 20 && !strings.ContainsAny(word, "/.- ") &&
+		strings.ContainsAny(word, "0123456789") &&
+		strings.ContainsAny(strings.ToLower(word), "abcdefghijklmnopqrstuvwxyz")
+}
 
 // aliasable returns the beginnings of a command that an alias could stand for,
 // shortest first. The last one is the whole command.
@@ -219,12 +254,15 @@ func aliasable(line string) []string {
 		return nil
 	}
 	text := strings.Join(words, " ")
-	if notWorthNaming.MatchString(text) {
+	if notWorthNaming.MatchString(text) || slices.ContainsFunc(words, looksRandom) {
 		return nil
+	}
+	if plain < len(words) {
+		text = line // spaces can matter inside an operator such as $( )
 	}
 
 	var options []string
-	for i := 2; i < len(words) && i <= plain; i++ {
+	for i := 2; i < len(words) && i <= min(plain, maxWords); i++ {
 		options = append(options, strings.Join(words[:i], " "))
 	}
 	return append(options, text)
@@ -235,8 +273,8 @@ var shellGrammar = wordSet("case coproc for foreach function if repeat select un
 
 // splitRaw splits a command at spaces outside quotes, and leaves the quotes in
 // place. plain is the number of words before the first one with an operator, such
-// as a pipe: up to there, a command can be cut off after any word. ok is false if
-// a quote is not closed.
+// as a pipe or $( ): up to there, a command can be cut off after any word. ok is
+// false if a quote is not closed.
 func splitRaw(line string) (words []string, plain int, ok bool) {
 	start, plain := -1, -1
 	for i := 0; i < len(line); i++ {
@@ -258,12 +296,14 @@ func splitRaw(line string) (words []string, plain int, ok bool) {
 			for i++; i < len(line) && line[i] != c; i++ {
 				if c == '"' && line[i] == '\\' {
 					i++
+				} else if c == '"' && plain < 0 && startsExpansion(line[i:]) {
+					plain = len(words)
 				}
 			}
 			if i >= len(line) {
 				return nil, 0, false
 			}
-		case strings.IndexByte(";&|<>()`", c) >= 0 && plain < 0:
+		case plain < 0 && (strings.IndexByte(";&|<>()", c) >= 0 || startsExpansion(line[i:])):
 			plain = len(words)
 		}
 	}
@@ -274,6 +314,12 @@ func splitRaw(line string) (words []string, plain int, ok bool) {
 		plain = len(words)
 	}
 	return words, plain, true
+}
+
+// startsExpansion reports whether text starts with something that can hold spaces
+// and quotes of its own.
+func startsExpansion(text string) bool {
+	return text[0] == '`' || strings.HasPrefix(text, "$(") || strings.HasPrefix(text, "${")
 }
 
 // initials makes a short name from the first letters of a command's words, as in
@@ -310,15 +356,20 @@ func freeName(command string, taken map[string]bool) string {
 		return ""
 	}
 	names := []string{name}
-	// Spell out more of the last word, as in gst for "git status".
-	last := ""
+	// Spell out more of the last word, as in gst for "git status", or of the first
+	// one, as in ffi for "ffmpeg -i".
+	var words []string
 	for _, word := range strings.Fields(command) {
 		if letters := plainLetters(word); letters != "" {
-			last = letters
+			words = append(words, letters)
 		}
 	}
+	first, last := words[0], words[len(words)-1]
 	for i := 2; i <= min(len(last), 4); i++ {
 		names = append(names, name+last[1:i])
+	}
+	for i := 2; i <= min(len(first), 3); i++ {
+		names = append(names, first[:i]+name[1:])
 	}
 	for i := 2; i <= 9; i++ {
 		names = append(names, name+strconv.Itoa(i))

@@ -1,11 +1,12 @@
-package main
+package server
 
 import "runtime/debug"
 
 // version is filled in when a release is built.
 var version string
 
-func currentVersion() string {
+// Version returns the version of this program.
+func Version() string {
 	if version != "" {
 		return version
 	}
